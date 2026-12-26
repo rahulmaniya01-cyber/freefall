@@ -1,0 +1,28 @@
+name: tokens
+on:
+  workflow_dispatch:
+    inputs:
+      which:
+        description: "youtube ke facebook"
+        type: choice
+        options: [youtube, facebook]
+        default: youtube
+jobs:
+  get:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Unpack pack.zip
+        run: |
+          if [ -f pack.zip ]; then unzip -o -q pack.zip; fi
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -q requests
+      - name: YouTube token
+        if: ${{ github.event.inputs.which == 'youtube' }}
+        run: python -u get_youtube_token.py "${{ secrets.YT_CLIENT_ID }}" "${{ secrets.YT_CLIENT_SECRET }}"
+      - name: Facebook token
+        if: ${{ github.event.inputs.which == 'facebook' }}
+        run: python -u get_fb_token.py "${{ secrets.FB_APP_ID }}" "${{ secrets.FB_APP_SECRET }}" "${{ secrets.FB_SHORT_TOKEN }}" "New Cartoon"

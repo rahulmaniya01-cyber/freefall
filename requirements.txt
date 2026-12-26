@@ -1,0 +1,8 @@
+edge-tts
+gTTS
+requests
+numpy
+Pillow
+google-api-python-client
+google-auth
+playwright
