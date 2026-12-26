@@ -1,0 +1,145 @@
+name: video
+on:
+  schedule:
+    - cron: "0 23 * * *"
+  workflow_dispatch:
+    inputs:
+      action:
+        description: "make = video banavo | publish = upload karo"
+        type: choice
+        options: [make, publish]
+        default: make
+      upload:
+        description: "(make) upload: no / private / schedule (samay mujab) / public"
+        type: choice
+        options: ["no", "private", "schedule", "public"]
+        default: "no"
+      dry_run:
+        description: "(make) 1 = script vaparayeli na nondho (test)"
+        default: "0"
+      tag:
+        description: "(publish) release tag, khali = chhelli"
+        required: false
+      privacy:
+        description: "(publish) private / schedule / public"
+        type: choice
+        options: ["private", "schedule", "public"]
+        default: "private"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: video-run
+  cancel-in-progress: false
+
+jobs:
+  make:
+    if: ${{ (github.event.inputs.action || 'make') == 'make' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    steps:
+      - uses: actions/checkout@v4
+      - name: Unpack pack.zip
+        run: |
+          if [ -f pack.zip ]; then
+            unzip -o -q pack.zip
+            rm pack.zip
+            git config user.name "auto-bot"
+            git config user.email "bot@users.noreply.github.com"
+            git add -A
+            git commit -m "unpack files"
+            git push
+          fi
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: System packages
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg fonts-noto-core libraqm0 libfribidi0
+      - name: Python packages
+        run: pip install -q -r requirements.txt
+      - name: Browser for screenshots
+        continue-on-error: true
+        run: python -m playwright install --with-deps chromium
+      - name: Make videos
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GEMINI_API_KEYS: ${{ secrets.GEMINI_API_KEYS }}
+          PEXELS_API_KEY: ${{ secrets.PEXELS_API_KEY }}
+          YT_CLIENT_ID: ${{ secrets.YT_CLIENT_ID }}
+          YT_CLIENT_SECRET: ${{ secrets.YT_CLIENT_SECRET }}
+          YT_REFRESH_TOKEN: ${{ secrets.YT_REFRESH_TOKEN }}
+          FB_PAGE_ID: ${{ secrets.FB_PAGE_ID }}
+          FB_PAGE_TOKEN: ${{ secrets.FB_PAGE_TOKEN }}
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          PUBLISH_TIMES: ${{ vars.PUBLISH_TIMES }}
+          UPLOAD: ${{ github.event.inputs.upload || vars.AUTO_UPLOAD || 'no' }}
+          DRY_RUN: ${{ github.event.inputs.dry_run || '0' }}
+        run: python main.py
+      - name: Save videos in a Release
+        if: success()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          ls sarkari-channel/output/*.mp4 >/dev/null 2>&1 || { echo "koi video nathi, release chhodyu"; exit 0; }
+          TAG="video-$(date -u +%Y%m%d-%H%M%S)"
+          TITLE="$TAG"
+          case "${{ github.event.inputs.upload || vars.AUTO_UPLOAD || 'no' }}" in private|schedule|public) TITLE="UPLOADED $TAG";; esac
+          gh release create "$TAG" sarkari-channel/output/* --title "$TITLE" --notes "Video taiyar. Upload mate: Actions > video > Run workflow > action=publish"
+      - name: Note used script
+        if: success()
+        run: |
+          git config user.name "auto-bot"
+          git config user.email "bot@users.noreply.github.com"
+          git add state/ || true
+          git add 'sarkari-channel/library/*.jpg' || true
+          git diff --cached --quiet || (git commit -m "used script" && git push)
+
+  publish:
+    if: ${{ github.event.inputs.action == 'publish' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - name: Unpack pack.zip
+        run: |
+          if [ -f pack.zip ]; then
+            unzip -o -q pack.zip
+            rm pack.zip
+          fi
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Python packages
+        run: pip install -q requests google-api-python-client google-auth
+      - name: Download release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="${{ github.event.inputs.tag }}"
+          if [ -z "$TAG" ]; then
+            TAG=$(gh release list --limit 30 --json tagName,name -q '[.[] | select(.name | startswith("UPLOADED") | not)][0].tagName')
+          fi
+          echo "TAG=$TAG"
+          if [ -z "$TAG" ] || [ "$TAG" = "null" ]; then echo "Koi navo release nathi. Pehla action=make chalavo."; exit 1; fi
+          echo "$TAG" > tag.txt
+          mkdir -p rel
+          gh release download "$TAG" -D rel
+      - name: Upload to YouTube and Facebook
+        env:
+          YT_CLIENT_ID: ${{ secrets.YT_CLIENT_ID }}
+          YT_CLIENT_SECRET: ${{ secrets.YT_CLIENT_SECRET }}
+          YT_REFRESH_TOKEN: ${{ secrets.YT_REFRESH_TOKEN }}
+          FB_PAGE_ID: ${{ secrets.FB_PAGE_ID }}
+          FB_PAGE_TOKEN: ${{ secrets.FB_PAGE_TOKEN }}
+          PUBLISH_TIMES: ${{ vars.PUBLISH_TIMES }}
+        run: python publish.py rel "${{ github.event.inputs.privacy }}"
+      - name: Mark release as uploaded
+        if: success()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG=$(cat tag.txt)
+          gh release edit "$TAG" --title "UPLOADED $TAG"
